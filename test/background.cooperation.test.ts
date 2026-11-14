@@ -74,7 +74,7 @@ describe('approved navigation cooperation', () => {
     expect(await external(ask, { id: caller })).to.deep.equal({ version: 1, approved: false });
     expect(bg.browser.management.get.firstCall.args).to.deep.equal([caller]);
     expect(bg.browser.tabs.create.firstCall.args[0].url).to.equal(
-      bg.browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(caller)}#advanced-misc`)
+      bg.browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(caller)}`)
     );
     expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
     await external(ask, { id: caller });

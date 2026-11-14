@@ -10,6 +10,7 @@ module.exports = {
     contentscript: './src/contentscript.ts',
     options: './src/ui/options.ts',
     popup: './src/ui/popup.ts',
+    cooperation: './src/ui/cooperation.ts',
   },
   devtool: false,
   mode: 'production',
@@ -56,6 +57,11 @@ module.exports = {
       template: 'src/ui/popup.html',
       filename: 'popup.html',
       chunks: ['popup'],
+    }),
+    new HtmlWebpackPlugin({
+      template: 'src/ui/cooperation.html',
+      filename: 'cooperation.html',
+      chunks: ['cooperation'],
     }),
     new CopyPlugin({
       patterns: [

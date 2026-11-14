@@ -267,12 +267,12 @@ export class Runtime {
         if (previous) {
           try {
             const review = await previous;
-            await browser.tabs.update(review.id, { active: true, url: browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(sender.id)}#advanced-misc`) });
+            await browser.tabs.update(review.id, { active: true, url: browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(sender.id)}`) });
             return denied;
           } catch { this.cooperationReviews.delete(sender.id); }
         }
         const review = browser.tabs.create({
-          url: browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(sender.id)}#advanced-misc`),
+          url: browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(sender.id)}`),
           active: true,
         }) as Promise<Tab>;
         this.cooperationReviews.set(sender.id, review);
