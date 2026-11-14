@@ -17,9 +17,12 @@ export async function initAdvancedMiscPage(): Promise<void> {
       <div class="section">
         <h3>Container routing cooperation</h3>
         <p>Approved extensions can choose containers for individual navigations, even when navigation isolation is enabled. A failed response cancels that navigation.</p>
-        <label for="cooperationExtensionId">Exact extension ID</label>
-        <input id="cooperationExtensionId" data-setting="cooperation.approvedExtensionIds" type="text" />
-        <button id="addCooperationExtension" data-setting="cooperation.approvedExtensionIds">Add</button>
+        <p id="cooperationRequest" role="status"></p>
+        <div id="cooperationChooser">
+        <label for="cooperationExtension">Extension</label>
+        <select id="cooperationExtension" data-setting="cooperation.approvedExtensionIds"></select>
+        <button id="addCooperationExtension" data-setting="cooperation.approvedExtensionIds">Approve extension</button>
+        </div>
         <div id="cooperationExtensions"></div>
       </div>
       <!-- Automatic Mode Configuration -->
@@ -145,41 +148,78 @@ export async function initAdvancedMiscPage(): Promise<void> {
 
     if (!section.firstChild) section.appendChild(content);
     preferences.cooperation ||= { approvedExtensionIds: [] };
+    const installed = (await browser.management.getAll()).filter(extension => extension.enabled && extension.type === 'extension' && extension.id !== browser.runtime.id);
+    const names = new Map(installed.map(extension => [extension.id, extension.name]));
+    const requested = new URLSearchParams(window.location.search).get('cooperation');
     const grants = content.querySelector('#cooperationExtensions')!;
-    const grantInput = content.querySelector('#cooperationExtensionId') as HTMLInputElement;
+    const select = content.querySelector('#cooperationExtension') as HTMLSelectElement;
+    const approve = content.querySelector('#addCooperationExtension') as HTMLButtonElement;
+    const requestStatus = content.querySelector('#cooperationRequest')!;
     const renderGrants = () => {
+      const selected = select.value || requested;
+      const placeholder = document.createElement('option');
+      placeholder.textContent = 'Choose an installed extension';
+      placeholder.value = '';
+      select.replaceChildren(placeholder);
+      for (const extension of installed) {
+        if (!preferences.cooperation.approvedExtensionIds.includes(extension.id)) {
+          const option = document.createElement('option');
+          option.textContent = extension.name;
+          option.value = extension.id;
+          option.title = extension.id;
+          select.appendChild(option);
+        }
+      }
+      select.value = selected && names.has(selected) ? selected : '';
+      if (select.selectedIndex < 0) select.value = '';
+      (content.querySelector('#cooperationChooser') as HTMLElement).hidden = select.options.length === 1;
+      approve.disabled = !select.value;
+      approve.textContent = select.value ? `Approve ${names.get(select.value)}` : 'Approve extension';
+      requestStatus.textContent = requested && names.has(requested)
+        ? preferences.cooperation.approvedExtensionIds.includes(requested)
+          ? `${names.get(requested)} is approved.`
+          : `${names.get(requested)} is requesting permission to choose containers for individual navigations.`
+        : 'Choose an installed extension to approve. Installing an extension does not approve it.';
       grants.replaceChildren();
       for (const id of preferences.cooperation.approvedExtensionIds) {
         const row = document.createElement('div');
-        row.textContent = id;
+        row.className = 'cooperation-grant';
+        const label = document.createElement('span');
+        label.textContent = names.get(id) || 'Unavailable extension';
+        label.title = id;
+        const status = document.createElement('span');
+        status.textContent = 'Approved';
         const remove = document.createElement('button');
-        remove.textContent = 'Remove';
+        remove.textContent = 'Remove approval';
         remove.dataset.setting = 'cooperation.approvedExtensionIds';
         remove.onclick = async () => {
-          preferences.cooperation.approvedExtensionIds = preferences.cooperation.approvedExtensionIds.filter(value => value !== id);
+          const next = { ...preferences, cooperation: { approvedExtensionIds: preferences.cooperation.approvedExtensionIds.filter(value => value !== id) } };
           try {
-            await savePreferences(preferences);
+            await savePreferences(next);
+            preferences.cooperation = next.cooperation;
             renderGrants();
-          } catch (error) {
-            showError(String(error));
-          }
+          } catch (error) { showError(String(error)); }
         };
-        row.appendChild(remove);
+        row.append(label, status, remove);
         grants.appendChild(row);
       }
     };
     renderGrants();
-    (content.querySelector('#addCooperationExtension') as HTMLButtonElement).onclick = async () => {
-      const id = grantInput.value.trim();
-      if (!id || preferences.cooperation.approvedExtensionIds.includes(id)) return;
-      preferences.cooperation.approvedExtensionIds.push(id);
+    select.onchange = () => {
+      approve.disabled = !select.value;
+      approve.textContent = select.value ? `Approve ${names.get(select.value)}` : 'Approve extension';
+    };
+    approve.onclick = async () => {
+      const id = select.value;
+      if (!names.has(id) || preferences.cooperation.approvedExtensionIds.includes(id)) return;
       try {
-        await savePreferences(preferences);
-        grantInput.value = '';
+        const current = await browser.management.get(id);
+        if (!current.enabled || current.type !== 'extension') throw new Error('This extension is no longer enabled.');
+        const next = { ...preferences, cooperation: { approvedExtensionIds: [...preferences.cooperation.approvedExtensionIds, id] } };
+        await savePreferences(next);
+        preferences.cooperation = next.cooperation;
         renderGrants();
-      } catch (error) {
-        showError(String(error));
-      }
+      } catch (error) { showError(String(error)); }
     };
 
     // Set up event listeners

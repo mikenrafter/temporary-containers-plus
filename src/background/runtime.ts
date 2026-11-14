@@ -14,6 +14,7 @@ import { PreferencesSchema, Tab, Debug, RuntimeMessage } from '~/types';
 import { delay } from './lib';
 
 export class Runtime {
+  private cooperationReviews = new Map<string, Promise<Tab>>();
   private background: TemporaryContainers;
   private debug: Debug;
   private storage: Storage;
@@ -256,6 +257,28 @@ export class Runtime {
     this.debug('[onMessageExternal] got external message', message, sender);
     if (!message || typeof message !== 'object') return;
     switch (message.method) {
+      case 'requestCooperation': {
+        const denied = { version: 1, approved: false };
+        if (message.version !== 1 || !sender.id) return denied;
+        const installed = await browser.management.get(sender.id).catch(() => null);
+        if (!installed?.enabled || installed.type !== 'extension' || installed.id !== sender.id) return denied;
+        if (this.pref.cooperation.approvedExtensionIds.includes(sender.id)) return { version: 1, approved: true };
+        const previous = this.cooperationReviews.get(sender.id);
+        if (previous) {
+          try {
+            const review = await previous;
+            await browser.tabs.update(review.id, { active: true });
+            return denied;
+          } catch { this.cooperationReviews.delete(sender.id); }
+        }
+        const review = browser.tabs.create({
+          url: browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(sender.id)}#advanced-misc`),
+          active: true,
+        }) as Promise<Tab>;
+        this.cooperationReviews.set(sender.id, review);
+        try { await review; } catch (error) { this.cooperationReviews.delete(sender.id); throw error; }
+        return denied;
+      }
       case 'getCooperationCapabilities':
         return {
           version: 1,

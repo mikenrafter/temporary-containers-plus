@@ -13,6 +13,7 @@ describe('owner approval for navigation cooperation', () => {
       { id: caller, name: 'ContainMarks', type: 'extension', enabled: true },
       { id: 'disabled@test', name: 'Disabled', type: 'extension', enabled: false },
     ]);
+    bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: true });
     const ui = await bootstrapOptionsUI(bg);
     await ui.loadSection('advanced-misc', initAdvancedMiscPage);
     expect((bg.tmp.storage.local.preferences as any).cooperation).to.deep.equal({ approvedExtensionIds: [] });

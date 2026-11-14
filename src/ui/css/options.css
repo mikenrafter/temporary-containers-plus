@@ -597,3 +597,17 @@ button.danger:hover {
 .managed-setting-group .managed-group-header .icon {
   margin-right: 8px;
 }
+
+/* Cooperation approvals keep names and actions together at narrow widths. */
+.cooperation-grant {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 12px;
+}
+.cooperation-grant > span:first-child { font-weight: 600; }
+.cooperation-grant > span:nth-child(2) { opacity: 0.75; }
+#addCooperationExtension { margin-left: 8px; }
+#cooperationRequest { font-weight: 600; }
+#addCooperationExtension:disabled { opacity: 0.5; cursor: not-allowed; }
