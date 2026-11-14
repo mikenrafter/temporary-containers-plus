@@ -370,4 +370,21 @@ describe('approved navigation cooperation', () => {
     expect(bg.browser.tabs.create.callCount).to.equal(2);
     bg.clock.restore();
   });
+  // WHY: CLAIM(cooperation-compat); an older backup has no grant field, but normal isolation must keep running.
+  // catches: explicit imports saving undefined/malformed cooperation and throwing before ordinary policy.
+  it('defaults absent or malformed cooperation on explicit imports and retains ordinary isolation', async () => {
+    for (const cooperation of [undefined, null, {}, { approvedExtensionIds: 'invalid' }]) {
+      const bg = await harness();
+      const imported = prefsOf(bg);
+      if (cooperation === undefined) delete imported.cooperation;
+      else imported.cooperation = cooperation;
+      await bg.tmp.runtime.onMessage({ method: 'savePreferences', payload: { preferences: imported, cooperationChange: true } } as any, {} as any);
+      expect((bg.tmp.storage.local.preferences as any).cooperation).to.deep.equal({ approvedExtensionIds: [] });
+      expect(stateChanges(bg)).to.deep.equal([[caller, false]]);
+      expect(await bg.tmp.request.handleRequest(request())).to.deep.equal({ cancel: true });
+      expect(bg.isolate.callCount).to.equal(1);
+      bg.clock.restore();
+    }
+  });
+
 });

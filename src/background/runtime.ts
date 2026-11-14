@@ -75,6 +75,7 @@ export class Runtime {
         const newPrefs = message.payload.preferences;
         // A whole-options save carries a stale snapshot; only an explicit cooperation change may alter approvals.
         if (!message.payload.cooperationChange && this.pref.cooperation) newPrefs.cooperation = this.utils.clone(this.pref.cooperation);
+        if (!Array.isArray(newPrefs.cooperation?.approvedExtensionIds)) newPrefs.cooperation = { approvedExtensionIds: [] };
 
         // Check for locked settings (simplified flat check for now)
         if (this.storage.managedStorage.isManaged) {
