@@ -8,6 +8,7 @@ import { EventListeners } from './event-listeners';
 
 export class Preferences {
   public defaults: PreferencesSchema = {
+    cooperation: { approvedExtensionIds: [] },
     automaticMode: {
       active: false,
       newTab: 'created',

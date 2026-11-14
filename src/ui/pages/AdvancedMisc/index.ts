@@ -14,6 +14,14 @@ export async function initAdvancedMiscPage(): Promise<void> {
     content.className = 'form';
 
     content.innerHTML = `
+      <div class="section">
+        <h3>Container routing cooperation</h3>
+        <p>Approved extensions can choose containers for individual navigations, even when navigation isolation is enabled. A failed response cancels that navigation.</p>
+        <label for="cooperationExtensionId">Exact extension ID</label>
+        <input id="cooperationExtensionId" data-setting="cooperation.approvedExtensionIds" type="text" />
+        <button id="addCooperationExtension" data-setting="cooperation.approvedExtensionIds">Add</button>
+        <div id="cooperationExtensions"></div>
+      </div>
       <!-- Automatic Mode Configuration -->
       <div class="section">
         <h3 data-i18n="optionsAdvancedMiscAutomaticMode">Automatic Mode</h3>
@@ -136,6 +144,43 @@ export async function initAdvancedMiscPage(): Promise<void> {
     `;
 
     if (!section.firstChild) section.appendChild(content);
+    preferences.cooperation ||= { approvedExtensionIds: [] };
+    const grants = content.querySelector('#cooperationExtensions')!;
+    const grantInput = content.querySelector('#cooperationExtensionId') as HTMLInputElement;
+    const renderGrants = () => {
+      grants.replaceChildren();
+      for (const id of preferences.cooperation.approvedExtensionIds) {
+        const row = document.createElement('div');
+        row.textContent = id;
+        const remove = document.createElement('button');
+        remove.textContent = 'Remove';
+        remove.dataset.setting = 'cooperation.approvedExtensionIds';
+        remove.onclick = async () => {
+          preferences.cooperation.approvedExtensionIds = preferences.cooperation.approvedExtensionIds.filter(value => value !== id);
+          try {
+            await savePreferences(preferences);
+            renderGrants();
+          } catch (error) {
+            showError(String(error));
+          }
+        };
+        row.appendChild(remove);
+        grants.appendChild(row);
+      }
+    };
+    renderGrants();
+    (content.querySelector('#addCooperationExtension') as HTMLButtonElement).onclick = async () => {
+      const id = grantInput.value.trim();
+      if (!id || preferences.cooperation.approvedExtensionIds.includes(id)) return;
+      preferences.cooperation.approvedExtensionIds.push(id);
+      try {
+        await savePreferences(preferences);
+        grantInput.value = '';
+        renderGrants();
+      } catch (error) {
+        showError(String(error));
+      }
+    };
 
     // Set up event listeners
     setupEventListeners(content, preferences, permissions);

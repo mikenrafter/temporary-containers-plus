@@ -97,6 +97,21 @@ export class Runtime {
           newPreferences: newPrefs,
         });
         await this.storage.persist();
+        for (const id of new Set([
+          ...(oldPrefs.cooperation?.approvedExtensionIds || []),
+          ...(newPrefs.cooperation?.approvedExtensionIds || []),
+        ])) {
+          await Promise.race([
+            browser.runtime
+              .sendMessage(id, {
+                method: 'cooperationStateChanged',
+                version: 1,
+                approved: newPrefs.cooperation?.approvedExtensionIds.includes(id) === true,
+              })
+              .catch(() => {}),
+            delay(500),
+          ]);
+        }
 
         if (
           (
@@ -231,14 +246,21 @@ export class Runtime {
   async onMessageExternal(
     message: {
       method: string;
+      version?: number;
       url?: string;
       active?: boolean;
       cookieStoreId?: string;
     },
     sender: browser.runtime.MessageSender
-  ): Promise<undefined | boolean | Tab> {
+  ): Promise<undefined | boolean | Tab | { version: number; approved: boolean }> {
     this.debug('[onMessageExternal] got external message', message, sender);
+    if (!message || typeof message !== 'object') return;
     switch (message.method) {
+      case 'getCooperationCapabilities':
+        return {
+          version: 1,
+          approved: message.version === 1 && !!sender.id && this.pref.cooperation.approvedExtensionIds.includes(sender.id),
+        };
       case 'createTabInTempContainer':
         return this.container.createTabInTempContainer({
           url: message.url || undefined,

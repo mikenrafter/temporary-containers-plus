@@ -6,14 +6,29 @@ const destination = 'https://example.com/article';
 const route = { version: 1, action: 'route', url: destination, cookieStoreId: 'firefox-container-2' };
 const source = { id: 41, windowId: 3, index: 0, url: encoded, cookieStoreId: 'firefox-default', active: true };
 const request = (tabId = 41, requestId = 'source-request', url = destination): any => ({
-  tabId, requestId, url, type: 'main_frame', frameId: 0, parentFrameId: -1, method: 'GET', timeStamp: 1,
+  tabId,
+  requestId,
+  url,
+  type: 'main_frame',
+  frameId: 0,
+  parentFrameId: -1,
+  method: 'GET',
+  timeStamp: 1,
 });
 
 async function harness(approvedExtensionIds = [caller]) {
   const bg = await loadBackground({ preferences: { cooperation: { approvedExtensionIds } } });
-  bg.browser.tabs.get.callsFake(async (id: number) => id === 41 ? { ...source } : {
-    id, windowId: 3, index: 1, url: 'about:blank', cookieStoreId: 'firefox-container-2',
-  });
+  bg.browser.tabs.get.callsFake(async (id: number) =>
+    id === 41
+      ? { ...source }
+      : {
+          id,
+          windowId: 3,
+          index: 1,
+          url: 'about:blank',
+          cookieStoreId: 'firefox-container-2',
+        }
+  );
   bg.browser.contextualIdentities.get.resolves({ cookieStoreId: 'firefox-container-2', name: 'Work' });
   bg.browser.tabs.create.resolves({ id: 42, windowId: 3, index: 0, url: 'about:blank', cookieStoreId: 'firefox-container-2' });
   bg.browser.tabs.update.resolves({ id: 42, windowId: 3, index: 0, url: destination, cookieStoreId: 'firefox-container-2' });
@@ -31,15 +46,23 @@ describe('approved navigation cooperation', () => {
   it('denies by default and authenticates the capability query with browser sender.id', async () => {
     const { tmp } = await loadBackground();
     const external = tmp.runtime.onMessageExternal.bind(tmp.runtime) as any;
-    expect(await external({ method: 'getCooperationCapabilities', version: 1, senderId: caller }, { id: 'attacker@test' }))
-      .to.deep.equal({ version: 1, approved: false });
+    expect(await external({ method: 'getCooperationCapabilities', version: 1, senderId: caller }, { id: 'attacker@test' })).to.deep.equal({
+      version: 1,
+      approved: false,
+    });
     (tmp.storage.local.preferences as any).cooperation = { approvedExtensionIds: [caller] };
-    expect(await external({ method: 'getCooperationCapabilities', version: 1 }, { id: caller }))
-      .to.deep.equal({ version: 1, approved: true });
-    expect(await external({ method: 'getCooperationCapabilities', version: 99 }, { id: caller }))
-      .to.deep.equal({ version: 1, approved: false });
-    expect(await external({ method: 'getCooperationCapabilities', version: 1, senderId: caller }, {}))
-      .to.deep.equal({ version: 1, approved: false });
+    expect(await external({ method: 'getCooperationCapabilities', version: 1 }, { id: caller })).to.deep.equal({
+      version: 1,
+      approved: true,
+    });
+    expect(await external({ method: 'getCooperationCapabilities', version: 99 }, { id: caller })).to.deep.equal({
+      version: 1,
+      approved: false,
+    });
+    expect(await external({ method: 'getCooperationCapabilities', version: 1, senderId: caller }, {})).to.deep.equal({
+      version: 1,
+      approved: false,
+    });
   });
 
   // WHY: CLAIM(cooperation-cancel); no TC recreation may race the callback, including stripped HTTP fragments.
@@ -48,10 +71,14 @@ describe('approved navigation cooperation', () => {
     const bg = await harness();
     const result = await bg.tmp.request.handleRequest(request());
     expect(result).to.deep.equal({ cancel: true });
-    expect(bg.browser.runtime.sendMessage.firstCall.args).to.deep.equal([caller, {
-      method: 'resolveCooperativeNavigation', version: 1,
-      request: { requestId: 'source-request', tabId: 41, url: encoded },
-    }]);
+    expect(bg.browser.runtime.sendMessage.firstCall.args).to.deep.equal([
+      caller,
+      {
+        method: 'resolveCooperativeNavigation',
+        version: 1,
+        request: { requestId: 'source-request', tabId: 41, url: encoded },
+      },
+    ]);
     expect(bg.isolate.callCount).to.equal(0);
     expect(bg.browser.tabs.create.callCount).to.equal(1);
     expect(bg.browser.tabs.create.firstCall.args[0]).to.include({ cookieStoreId: 'firefox-container-2', url: 'about:blank' });
@@ -59,9 +86,16 @@ describe('approved navigation cooperation', () => {
     expect(bg.browser.tabs.remove.firstCall.args).to.deep.equal([41]);
     expect(bg.browser.tabs.create.calledBefore(bg.browser.tabs.update)).to.equal(true);
     expect(bg.browser.tabs.update.calledBefore(bg.browser.tabs.remove)).to.equal(true);
-    expect(bg.browser.runtime.sendMessage.lastCall.args).to.deep.equal([caller, {
-      method: 'cooperativeNavigationCompleted', version: 1, requestId: 'source-request', tabId: 41, destinationTabId: 42,
-    }]);
+    expect(bg.browser.runtime.sendMessage.lastCall.args).to.deep.equal([
+      caller,
+      {
+        method: 'cooperativeNavigationCompleted',
+        version: 1,
+        requestId: 'source-request',
+        tabId: 41,
+        destinationTabId: 42,
+      },
+    ]);
   });
 
   // WHY: CLAIM(cooperation-scope); approval applies to one replacement, never another tab or later navigation.
@@ -86,8 +120,13 @@ describe('approved navigation cooperation', () => {
   it('shares an in-flight source request and does not duplicate a route when completion delivery fails', async () => {
     const bg = await harness();
     let release!: (value: unknown) => void;
-    bg.browser.runtime.sendMessage.callsFake((_id: string, message: any) => message.method === 'resolveCooperativeNavigation'
-      ? new Promise(resolve => { release = resolve; }) : Promise.reject(new Error('caller unloaded')));
+    bg.browser.runtime.sendMessage.callsFake((_id: string, message: any) =>
+      message.method === 'resolveCooperativeNavigation'
+        ? new Promise(resolve => {
+            release = resolve;
+          })
+        : Promise.reject(new Error('caller unloaded'))
+    );
     const first = bg.tmp.request.handleRequest(request());
     const second = bg.tmp.request.handleRequest(request());
     for (let i = 0; i < 12; i++) await Promise.resolve();
@@ -108,8 +147,11 @@ describe('approved navigation cooperation', () => {
         if (failure === 'reject') throw new Error('unloaded');
         if (failure === 'revoke') (bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds = [];
         if (failure === 'stale') bg.browser.tabs.get.resolves({ ...source, url: 'https://different.example/' });
-        return { ...route, ...(failure === 'url' ? { url: 'javascript:alert(1)' } : {}),
-          ...(failure === 'store' ? { cookieStoreId: 'missing-store' } : {}) };
+        return {
+          ...route,
+          ...(failure === 'url' ? { url: 'javascript:alert(1)' } : {}),
+          ...(failure === 'store' ? { cookieStoreId: 'missing-store' } : {}),
+        };
       });
       if (failure === 'store') bg.browser.contextualIdentities.get.rejects(new Error('missing'));
       const result = await bg.tmp.request.handleRequest(request());
@@ -126,11 +168,17 @@ describe('approved navigation cooperation', () => {
   it('cancels after the 500ms callback deadline and ignores a late route', async () => {
     const bg = await harness();
     let release!: (value: unknown) => void;
-    bg.browser.runtime.sendMessage.returns(new Promise(resolve => { release = resolve; }));
+    bg.browser.runtime.sendMessage.returns(
+      new Promise(resolve => {
+        release = resolve;
+      })
+    );
     const pending = bg.tmp.request.handleRequest(request());
     await bg.clock.tickAsync(501);
     let settled = false;
-    void pending.then(() => { settled = true; });
+    void pending.then(() => {
+      settled = true;
+    });
     await Promise.resolve();
     expect(settled, 'callback deadline settles the request').to.equal(true);
     expect(bg.isolate.callCount).to.equal(0);
@@ -148,6 +196,33 @@ describe('approved navigation cooperation', () => {
     expect(await bg.tmp.request.handleRequest(request())).to.deep.equal({ cancel: true });
     expect(bg.browser.tabs.create.callCount).to.equal(1);
     expect(bg.browser.tabs.remove.getCalls().some(call => call.args[0] === 41)).to.equal(false);
-    expect(bg.browser.runtime.sendMessage.getCalls().some(call => call.args[1]?.method === 'cooperativeNavigationCompleted')).to.equal(false);
+    expect(bg.browser.runtime.sendMessage.getCalls().some(call => call.args[1]?.method === 'cooperativeNavigationCompleted')).to.equal(
+      false
+    );
+  });
+  // WHY: CLAIM(cooperation-cancel); a duplicated explicit pass still obeys normal isolation.
+  it('applies normal policy to both overlapping pass callbacks', async () => {
+    const bg = await harness();
+    bg.browser.runtime.sendMessage.resolves({ version: 1, action: 'pass' });
+    const results = await Promise.all([bg.tmp.request.handleRequest(request()), bg.tmp.request.handleRequest(request())]);
+    expect(results).to.deep.equal([{ cancel: true }, { cancel: true }]);
+    expect(bg.isolate.callCount).to.equal(2);
+    expect(bg.browser.tabs.create.callCount).to.equal(0);
+  });
+
+  // WHY: CLAIM(cooperation-cancel); creation yielding cannot authorize deletion of a newer source.
+  it('discards a blank destination when source changes or approval is revoked during create', async () => {
+    for (const change of ['stale', 'revoke']) {
+      const bg = await harness();
+      bg.browser.tabs.create.callsFake(async () => {
+        if (change === 'stale') bg.browser.tabs.get.resolves({ ...source, url: 'https://new.example/' });
+        else (bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds = [];
+        return { id: 42, windowId: 3, index: 0, url: 'about:blank', cookieStoreId: 'firefox-container-2' };
+      });
+      expect(await bg.tmp.request.handleRequest(request())).to.deep.equal({ cancel: true });
+      expect(bg.browser.tabs.update.callCount).to.equal(0);
+      expect(bg.browser.tabs.remove.getCalls().map(call => call.args[0])).to.deep.equal([42]);
+      bg.clock.restore();
+    }
   });
 });

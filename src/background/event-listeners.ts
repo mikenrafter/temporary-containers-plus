@@ -66,6 +66,7 @@ export class EventListeners {
     browser.tabs.onActivated.addListener(this.wrap(browser.tabs.onActivated, this.background.tabs, 'onActivated'));
     browser.tabs.onCreated.addListener(this.wrap(browser.tabs.onCreated, this.background.tabs, 'onCreated'));
     browser.tabs.onUpdated.addListener(this.wrap(browser.tabs.onUpdated, this.background.tabs, 'onUpdated'));
+    browser.tabs.onRemoved.addListener(this.wrap(browser.tabs.onRemoved, this.background.request, 'cleanupCooperativeTab'));
     browser.tabs.onRemoved.addListener(this.wrap(browser.tabs.onRemoved, this.background.tabs, 'onRemoved'));
     browser.runtime.onMessage.addListener(this.wrap(browser.runtime.onMessage, this.background.runtime, 'onMessage'));
     browser.runtime.onMessageExternal.addListener(

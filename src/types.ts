@@ -142,6 +142,7 @@ export interface ManagedStorageManifest {
 }
 
 export interface PreferencesSchema {
+  cooperation: { approvedExtensionIds: string[] };
   automaticMode: {
     active: boolean;
     newTab: 'created' | 'navigation';

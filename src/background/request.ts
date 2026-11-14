@@ -35,6 +35,10 @@ export class Request {
     [key: string]: boolean;
   } = {};
 
+  private cooperativeRequests = new Map<string, Promise<OnBeforeRequestResult>>();
+  private latestCooperativeRequest = new Map<number, string>();
+  private cooperativeDestinations = new Map<number, { url: string; requestId?: string }>();
+
   private background: TemporaryContainers;
   private debug: Debug;
   private pref!: PreferencesSchema;
@@ -68,6 +72,12 @@ export class Request {
     this.debug('[webRequestOnBeforeRequest] incoming request', request);
     const requestIdUrl = `${request.requestId}+${request.url}`;
     if (requestIdUrl in this.requestIdUrlSeen) {
+      const pending = this.cooperativeRequests.get(`${request.tabId}:${request.requestId}`);
+      if (pending) {
+        const decision = await pending;
+        if (decision !== undefined) return decision;
+        return this.handleRequest(request);
+      }
       return false;
     } else {
       this.requestIdUrlSeen[requestIdUrl] = true;
@@ -114,6 +124,33 @@ export class Request {
     if (request.tabId === -1) {
       this.debug('[handleRequest] onBeforeRequest request doesnt belong to a tab, why are you main_frame?', request);
       return false;
+    }
+
+    if (request.type === 'main_frame' && /^https?:/.test(request.url)) {
+      const exemption = this.cooperativeDestinations.get(request.tabId);
+      if (exemption) {
+        if (exemption.requestId === request.requestId) return false;
+        if (!exemption.requestId && exemption.url.split('#')[0] === request.url.split('#')[0]) {
+          exemption.requestId = request.requestId;
+          return false;
+        }
+        this.cooperativeDestinations.delete(request.tabId);
+      }
+      const key = `${request.tabId}:${request.requestId}`;
+      const existing = this.cooperativeRequests.get(key);
+      if (existing) {
+        const decision = await existing;
+        if (decision !== undefined) return decision;
+      }
+      this.latestCooperativeRequest.set(request.tabId, request.requestId);
+      if (!existing && this.pref.cooperation.approvedExtensionIds.length) {
+        const operation = this.resolveCooperation(request);
+        this.cooperativeRequests.set(key, operation);
+        setTimeout(() => this.cooperativeRequests.delete(key), 300000);
+        const decision = await operation;
+        if (decision !== undefined) return decision;
+        this.cooperativeRequests.delete(key);
+      }
     }
 
     this.browseraction.removeBadge(request.tabId);
@@ -247,6 +284,122 @@ export class Request {
     return { cancel: true };
   }
 
+  private async resolveCooperation(request: WebRequestOnBeforeRequestDetails): Promise<OnBeforeRequestResult> {
+    let destination: Tab | undefined;
+    let started = false;
+    try {
+      const source = await browser.tabs.get(request.tabId);
+      const pendingUrl = (source as browser.tabs.Tab & { pendingUrl?: string }).pendingUrl;
+      const fullUrl = [pendingUrl, source.url].find(url => url?.split('#')[0] === request.url.split('#')[0]) || request.url;
+      for (const id of [...this.pref.cooperation.approvedExtensionIds]) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let result: any;
+        try {
+          result = await Promise.race([
+            browser.runtime.sendMessage(id, {
+              method: 'resolveCooperativeNavigation',
+              version: 1,
+              request: { requestId: request.requestId, tabId: request.tabId, url: fullUrl },
+            }),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('Routing callback timed out')), 500);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (!this.pref.cooperation.approvedExtensionIds.includes(id)) throw new Error('Routing approval was revoked');
+        const current = await browser.tabs.get(request.tabId);
+        if (
+          this.latestCooperativeRequest.get(request.tabId) !== request.requestId ||
+          (current.url !== source.url && (current as any).pendingUrl !== fullUrl && current.url !== fullUrl)
+        )
+          return;
+        if (result?.version !== 1) throw new Error('Invalid routing response version');
+        if (result.action === 'pass') continue;
+        if (
+          result.action !== 'route' ||
+          typeof result.url !== 'string' ||
+          !/^https?:$/.test(new URL(result.url).protocol) ||
+          typeof result.cookieStoreId !== 'string'
+        )
+          throw new Error('Invalid routing destination');
+        if (result.cookieStoreId !== 'temporary') {
+          const identity = await browser.contextualIdentities.get(result.cookieStoreId);
+          if (!identity || identity.cookieStoreId !== result.cookieStoreId) throw new Error('Unknown destination container');
+        }
+        if (!this.pref.cooperation.approvedExtensionIds.includes(id)) throw new Error('Routing approval was revoked');
+        if (this.latestCooperativeRequest.get(request.tabId) !== request.requestId) return;
+        started = true;
+        destination =
+          result.cookieStoreId === 'temporary'
+            ? await this.container.createTabInTempContainer({ url: 'about:blank', tab: source as Tab, active: source.active })
+            : ((await browser.tabs.create({
+                url: 'about:blank',
+                cookieStoreId: result.cookieStoreId,
+                windowId: source.windowId,
+                index: source.index,
+                active: source.active,
+              })) as Tab);
+        if (!destination || !Number.isInteger(destination.id)) throw new Error('Destination tab was not created');
+        const afterCreate = await browser.tabs.get(request.tabId);
+        if (!this.pref.cooperation.approvedExtensionIds.includes(id)) throw new Error('Routing approval was revoked');
+        if (
+          this.latestCooperativeRequest.get(request.tabId) !== request.requestId ||
+          (afterCreate.url !== source.url && (afterCreate as any).pendingUrl !== fullUrl && afterCreate.url !== fullUrl)
+        ) {
+          await browser.tabs.remove(destination.id);
+          return { cancel: true };
+        }
+        const destinationId = destination.id;
+        const exemption = { url: result.url };
+        this.cooperativeDestinations.set(destinationId, exemption);
+        setTimeout(() => {
+          if (this.cooperativeDestinations.get(destinationId) === exemption) this.cooperativeDestinations.delete(destinationId);
+        }, 300000);
+        await browser.tabs.update(destinationId, { url: result.url });
+        // The source may have moved on while the destination was being created.
+        if (this.latestCooperativeRequest.get(request.tabId) === request.requestId) {
+          try {
+            await browser.tabs.remove(request.tabId);
+          } catch (error) {
+            this.debug('[cooperation] source removal failed', error);
+          }
+        }
+        try {
+          void browser.runtime
+            .sendMessage(id, {
+              method: 'cooperativeNavigationCompleted',
+              version: 1,
+              requestId: request.requestId,
+              tabId: request.tabId,
+              destinationTabId: destinationId,
+            })
+            .catch(error => this.debug('[cooperation] completion delivery failed', error));
+        } catch (error) {
+          this.debug('[cooperation] completion delivery failed', error);
+        }
+        return { cancel: true };
+      }
+      return;
+    } catch (error) {
+      console.error('[cooperation] Navigation canceled:', error);
+      void Promise.resolve(browser.browserAction.setBadgeText({ tabId: request.tabId, text: '!' })).catch(() => {});
+      void Promise.resolve(
+        browser.browserAction.setTitle({ tabId: request.tabId, title: `Container routing failed: ${String(error)}` })
+      ).catch(() => {});
+      if (started && destination) {
+        this.cooperativeDestinations.delete(destination.id);
+        try {
+          await browser.tabs.remove(destination.id);
+        } catch {
+          /* Destination already closed. */
+        }
+      }
+      return { cancel: true };
+    }
+  }
+
   cancelRequest(request: WebRequestOnBeforeRequestDetails): boolean {
     if (!request || typeof request.requestId === 'undefined' || typeof request.tabId === 'undefined') {
       this.debug('[cancelRequest] invalid request', request);
@@ -310,7 +463,14 @@ export class Request {
     return false;
   }
 
+  cleanupCooperativeTab(tabId: number): void {
+    this.cooperativeDestinations.delete(tabId);
+    this.latestCooperativeRequest.delete(tabId);
+  }
+
   cleanupCanceled(request: WebRequestOnBeforeRequestDetails): void {
+    const exemption = this.cooperativeDestinations.get(request.tabId);
+    if (exemption?.requestId === request.requestId) this.cooperativeDestinations.delete(request.tabId);
     if (this.canceledTabs[request.tabId]) {
       delete this.canceledTabs[request.tabId];
     }
