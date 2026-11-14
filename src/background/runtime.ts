@@ -267,7 +267,7 @@ export class Runtime {
         if (previous) {
           try {
             const review = await previous;
-            await browser.tabs.update(review.id, { active: true });
+            await browser.tabs.update(review.id, { active: true, url: browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(sender.id)}#advanced-misc`) });
             return denied;
           } catch { this.cooperationReviews.delete(sender.id); }
         }
