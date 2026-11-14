@@ -73,6 +73,8 @@ export class Runtime {
         // Validate changes against managed storage policies
         const validationErrors: string[] = [];
         const newPrefs = message.payload.preferences;
+        // A whole-options save carries a stale snapshot; only an explicit cooperation change may alter approvals.
+        if (!message.payload.cooperationChange && this.pref.cooperation) newPrefs.cooperation = this.utils.clone(this.pref.cooperation);
 
         // Check for locked settings (simplified flat check for now)
         if (this.storage.managedStorage.isManaged) {
@@ -90,6 +92,7 @@ export class Runtime {
 
         // Store old preferences before updating
         const oldPrefs = this.utils.clone(this.pref);
+        const oldApprovals = this.approvedExtensionIds();
         // Update storage first so that handleChanges can read the new values via this.pref proxy
         this.storage.local.preferences = newPrefs;
 
@@ -98,21 +101,7 @@ export class Runtime {
           newPreferences: newPrefs,
         });
         await this.storage.persist();
-        for (const id of new Set([
-          ...(oldPrefs.cooperation?.approvedExtensionIds || []),
-          ...(newPrefs.cooperation?.approvedExtensionIds || []),
-        ])) {
-          await Promise.race([
-            browser.runtime
-              .sendMessage(id, {
-                method: 'cooperationStateChanged',
-                version: 1,
-                approved: newPrefs.cooperation?.approvedExtensionIds.includes(id) === true,
-              })
-              .catch(() => {}),
-            delay(500),
-          ]);
-        }
+        await this.notifyCooperationChanges(oldApprovals, this.approvedExtensionIds());
 
         if (
           (
@@ -131,6 +120,7 @@ export class Runtime {
 
       case 'importPreferences': {
         const oldPreferences = this.utils.clone(this.storage.local.preferences);
+        const oldApprovals = this.approvedExtensionIds();
         if (
           this.background.utils.addMissingKeys({
             defaults: this.preferences.defaults,
@@ -147,6 +137,7 @@ export class Runtime {
           oldPreferences,
           newPreferences: this.pref,
         });
+        await this.notifyCooperationChanges(oldApprovals, this.approvedExtensionIds());
         return true;
       }
 
@@ -157,13 +148,17 @@ export class Runtime {
         await this.storage.persist();
         return true;
 
-      case 'resetStorage':
+      case 'resetStorage': {
         this.debug('[onMessage] resetting storage', message, sender);
+        const oldApprovals = this.approvedExtensionIds();
         this.browseraction.unsetPopup();
         await this.contextmenu.remove();
         this.browseraction.setIcon('default');
         await browser.storage.local.clear();
-        return this.storage.install();
+        const installed = await this.storage.install();
+        await this.notifyCooperationChanges(oldApprovals, this.approvedExtensionIds());
+        return installed;
+      }
 
       case 'resetContainerNumber':
         this.debug('[onMessage] resetting container number', message, sender);
@@ -267,7 +262,10 @@ export class Runtime {
         if (previous) {
           try {
             const review = await previous;
-            await browser.tabs.update(review.id, { active: true, url: browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(sender.id)}`) });
+            const reviewUrl = browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(sender.id)}`);
+            // Reuse only a tab still on the consent page; the owner may have navigated it elsewhere.
+            if (!(await browser.tabs.get(review.id)).url?.startsWith(browser.runtime.getURL('cooperation.html'))) throw new Error('Review tab was navigated away');
+            await browser.tabs.update(review.id, { active: true, url: reviewUrl });
             return denied;
           } catch { this.cooperationReviews.delete(sender.id); }
         }
@@ -304,6 +302,25 @@ export class Runtime {
       this.storage.local.tempContainerCounter = 0;
       this.storage.persist();
     }
+  }
+
+  private approvedExtensionIds(): string[] {
+    return [...(this.storage.local.preferences?.cooperation?.approvedExtensionIds || [])];
+  }
+
+  /** Tells each extension whose approval was added or removed; saves, imports and resets all come through here. */
+  private async notifyCooperationChanges(oldIds: string[], newIds: string[]): Promise<void> {
+    const before = new Set(oldIds);
+    const after = new Set(newIds);
+    const changed = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id));
+    await Promise.all(
+      changed.map(id =>
+        Promise.race([
+          browser.runtime.sendMessage(id, { method: 'cooperationStateChanged', version: 1, approved: after.has(id) }).catch(() => {}),
+          delay(500),
+        ])
+      )
+    );
   }
 
   /**

@@ -49,10 +49,15 @@ export async function getPreferences(): Promise<PreferencesSchema> {
 /**
  * Save preferences to storage
  * @param preferences - The preferences to save
+ * @param options.cooperationChange - Set only when this save grants or removes a cooperation approval on purpose;
+ *   otherwise the background keeps the stored approvals so a stale options page cannot erase a newer one.
  */
-export async function savePreferences(preferences: Partial<PreferencesSchema>): Promise<void> {
+export async function savePreferences(
+  preferences: Partial<PreferencesSchema>,
+  options: { cooperationChange?: boolean } = {}
+): Promise<void> {
   try {
-    await sendMessage('savePreferences', { preferences });
+    await sendMessage('savePreferences', { preferences, cooperationChange: options.cooperationChange === true });
   } catch (error) {
     console.error('Failed to save preferences:', error);
     throw error;

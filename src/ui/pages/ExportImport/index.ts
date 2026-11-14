@@ -242,7 +242,7 @@ async function handleImportFromFile(): Promise<void> {
       }
 
       // Save preferences
-      await savePreferences(settings.preferences as PreferencesSchema);
+      await savePreferences(settings.preferences as PreferencesSchema, { cooperationChange: true });
 
       // Import domain rules if available
       if (settings.domainRules) {
@@ -413,7 +413,7 @@ async function saveImportedPreferences(importedPreferences: ExportedPreferences)
   // Note: In a real implementation, you'd want to check permissions first
   // For now, we'll just save the preferences and let the user reconfigure permissions manually
 
-  await savePreferences(preferences);
+  await savePreferences(preferences, { cooperationChange: true });
 
   // Send import message to background script if needed for additional processing
   try {

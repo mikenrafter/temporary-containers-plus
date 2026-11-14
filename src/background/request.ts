@@ -292,6 +292,9 @@ export class Request {
       const pendingUrl = (source as browser.tabs.Tab & { pendingUrl?: string }).pendingUrl;
       const fullUrl = [pendingUrl, source.url].find(url => url?.split('#')[0] === request.url.split('#')[0]) || request.url;
       for (const id of [...this.pref.cooperation.approvedExtensionIds]) {
+        // An approval outlives its extension; only an enabled caller can be asked, and only it can fail closed.
+        const installed = await browser.management.get(id).catch(() => null);
+        if (installed?.enabled !== true || installed.type !== 'extension') continue;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let result: any;
         try {
@@ -333,7 +336,7 @@ export class Request {
         started = true;
         destination =
           result.cookieStoreId === 'temporary'
-            ? await this.container.createTabInTempContainer({ url: 'about:blank', tab: source as Tab, active: source.active })
+            ? await this.createTemporaryDestination(result.url, source as Tab)
             : ((await browser.tabs.create({
                 url: 'about:blank',
                 cookieStoreId: result.cookieStoreId,
@@ -398,6 +401,15 @@ export class Request {
       }
       return { cancel: true };
     }
+  }
+
+  /** Names the container from the real route URL and honors the history preference, as the legacy external path does. */
+  private async createTemporaryDestination(url: string, source: Tab): Promise<Tab> {
+    const contextualIdentity = await this.container.createTempContainer({
+      url,
+      deletesHistory: this.pref.deletesHistory.automaticMode === 'automatic',
+    });
+    return this.container.createTab({ url: 'about:blank', tab: source, active: source.active, dontPin: true, contextualIdentity });
   }
 
   cancelRequest(request: WebRequestOnBeforeRequestDetails): boolean {

@@ -17,7 +17,7 @@ async function resolveRequester(id: string | null): Promise<{ id: string; name: 
 export async function initCooperationRequestPage(): Promise<void> {
   const status = byId('cooperationRequest');
   const decision = byId('cooperationDecision');
-  const requester = await resolveRequester(new URLSearchParams(window.location.search).get('cooperation'));
+  const requester = await resolveRequester(new window.URLSearchParams(window.location.search).get('cooperation'));
   const finish = (message: string) => {
     byId('cooperationExplain').remove();
     byId('cooperationTitle').textContent = 'Container request';
@@ -30,6 +30,7 @@ export async function initCooperationRequestPage(): Promise<void> {
     return;
   }
   byId('cooperationRequester').textContent = requester.name;
+  byId('cooperationExplain').textContent = `Allow ${requester.name} to choose the container for individual pages, even when navigation isolation is enabled. You can remove this approval later in Temporary Containers settings.`;
 
   const approve = byId<HTMLButtonElement>('addCooperationExtension');
   const deny = byId<HTMLButtonElement>('denyCooperationExtension');
@@ -41,7 +42,7 @@ export async function initCooperationRequestPage(): Promise<void> {
       const preferences = await getPreferences();
       const approved = preferences.cooperation?.approvedExtensionIds ?? [];
       if (!approved.includes(requester.id)) {
-        await savePreferences({ ...preferences, cooperation: { approvedExtensionIds: [...approved, requester.id] } });
+        await savePreferences({ ...preferences, cooperation: { approvedExtensionIds: [...approved, requester.id] } }, { cooperationChange: true });
       }
       finish(`${requester.name} is approved.`);
     } catch (error) {

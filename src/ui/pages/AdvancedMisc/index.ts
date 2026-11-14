@@ -160,9 +160,11 @@ export async function initAdvancedMiscPage(): Promise<void> {
         remove.textContent = 'Remove approval';
         remove.dataset.setting = 'cooperation.approvedExtensionIds';
         remove.onclick = async () => {
-          const next = { ...preferences, cooperation: { approvedExtensionIds: preferences.cooperation.approvedExtensionIds.filter(value => value !== id) } };
           try {
-            await savePreferences(next);
+            // Remove from the stored list, not this page's possibly stale copy.
+            const current = (await getPreferences()).cooperation?.approvedExtensionIds ?? [];
+            const next = { ...preferences, cooperation: { approvedExtensionIds: current.filter(value => value !== id) } };
+            await savePreferences(next, { cooperationChange: true });
             preferences.cooperation = next.cooperation;
             renderGrants();
           } catch (error) { showError(String(error)); }
@@ -172,6 +174,18 @@ export async function initAdvancedMiscPage(): Promise<void> {
       }
     };
     renderGrants();
+    // Another tab (the consent page) can change approvals while this page stays open.
+    const refreshGrants = async () => {
+      if (!content.isConnected) return document.removeEventListener('visibilitychange', refreshGrants);
+      if (document.visibilityState === 'hidden') return;
+      try {
+        preferences.cooperation = (await getPreferences()).cooperation || { approvedExtensionIds: [] };
+        renderGrants();
+      } catch (error) {
+        console.error('[AdvancedMisc] Failed to refresh approvals:', error);
+      }
+    };
+    document.addEventListener('visibilitychange', refreshGrants);
 
     // Set up event listeners
     setupEventListeners(content, preferences, permissions);

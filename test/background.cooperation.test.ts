@@ -33,6 +33,8 @@ async function harness(approvedExtensionIds = [caller]) {
   bg.browser.tabs.create.resolves({ id: 42, windowId: 3, index: 0, url: 'about:blank', cookieStoreId: 'firefox-container-2' });
   bg.browser.tabs.update.resolves({ id: 42, windowId: 3, index: 0, url: destination, cookieStoreId: 'firefox-container-2' });
   bg.browser.runtime.sendMessage.resolves(route);
+  bg.browser.runtime.getURL.callsFake((path: string) => `moz-extension://tc/${path}`);
+  bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: true });
   const isolate = sinon.stub(bg.tmp.isolation, 'maybeIsolate').resolves({ cancel: true });
   bg.helper.resetHistory();
   return { ...bg, isolate };
@@ -77,8 +79,10 @@ describe('approved navigation cooperation', () => {
       bg.browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(caller)}`)
     );
     expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
+    bg.browser.tabs.get.resolves({ id: 42, url: bg.browser.runtime.getURL(`cooperation.html?cooperation=${encodeURIComponent(caller)}`) });
     await external(ask, { id: caller });
     expect(bg.browser.tabs.create.callCount).to.equal(1);
+    expect(bg.browser.tabs.update.firstCall.args[0]).to.equal(42);
     bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: false });
     expect(await external(ask, { id: caller })).to.deep.equal({ version: 1, approved: false });
     expect(bg.browser.tabs.create.callCount).to.equal(1);
@@ -244,5 +248,126 @@ describe('approved navigation cooperation', () => {
       expect(bg.browser.tabs.remove.getCalls().map(call => call.args[0])).to.deep.equal([42]);
       bg.clock.restore();
     }
+  });
+
+  // WHY: CLAIM(cooperation-lifecycle); S1 an approval outlives the extension, but ordinary isolation must not.
+  // catches: calling a disabled/uninstalled caller and canceling every navigation on the rejection.
+  it('applies normal policy when the approved extension is disabled or gone, and still fails closed when it is enabled but silent', async () => {
+    for (const state of ['disabled', 'absent'] as const) {
+      const bg = await harness();
+      if (state === 'disabled') bg.browser.management.get.resolves({ id: caller, type: 'extension', enabled: false });
+      else bg.browser.management.get.rejects(new Error('No such addon'));
+      bg.browser.runtime.sendMessage.rejects(new Error('Receiving end does not exist'));
+      expect(await bg.tmp.request.handleRequest(request()), state).to.deep.equal({ cancel: true });
+      expect(bg.isolate.callCount, state).to.equal(1);
+      expect(
+        bg.browser.runtime.sendMessage.getCalls().filter((call: any) => call.args[1]?.method === 'resolveCooperativeNavigation'),
+        state
+      ).to.have.length(0);
+      expect(bg.browser.browserAction.setBadgeText.getCalls().some((call: any) => call.args[0]?.text === '!'), state).to.equal(false);
+      bg.clock.restore();
+    }
+    const bg = await harness();
+    bg.browser.runtime.sendMessage.rejects(new Error('Receiving end does not exist'));
+    expect(await bg.tmp.request.handleRequest(request())).to.deep.equal({ cancel: true });
+    expect(bg.isolate.callCount).to.equal(0);
+    bg.clock.restore();
+  });
+
+  // WHY: CLAIM(cooperation-compat); S4 the cooperative temporary container follows the same naming and history prefs as legacy.
+  // catches: naming from about:blank (empty %domain%) and dropping deletesHistory.
+  it('creates the cooperative temporary container from the route URL with the owner history preference', async () => {
+    const bg = await harness();
+    bg.browser.runtime.sendMessage.resolves({ ...route, cookieStoreId: 'temporary', url: `${destination}#section` });
+    (bg.tmp.storage.local.preferences as any).deletesHistory.automaticMode = 'automatic';
+    (bg.tmp.storage.local.preferences as any).container.namePrefix = 'tmp-%domain%-';
+    const make = sinon.spy(bg.tmp.container, 'createTempContainer');
+    const tab = sinon.spy(bg.tmp.container, 'createTab');
+    bg.browser.contextualIdentities.create.callsFake(async (details: any) => ({ ...details, cookieStoreId: 'firefox-container-9' }));
+    expect(await bg.tmp.request.handleRequest(request())).to.deep.equal({ cancel: true });
+    expect(make.firstCall.args[0]).to.include({ url: `${destination}#section`, deletesHistory: true });
+    expect(bg.browser.contextualIdentities.create.firstCall.args[0].name).to.include('example.com');
+    expect(tab.firstCall.args[0].contextualIdentity.cookieStoreId).to.equal('firefox-container-9');
+    expect(bg.browser.tabs.create.firstCall.args[0]).to.include({ url: 'about:blank', cookieStoreId: 'firefox-container-9', windowId: 3, active: true });
+    expect(bg.browser.tabs.create.callCount).to.equal(1);
+    expect(bg.isolate.callCount).to.equal(0);
+    bg.clock.restore();
+  });
+
+  const prefsOf = (bg: any) => JSON.parse(JSON.stringify(bg.tmp.storage.local.preferences));
+  const stateChanges = (bg: any) =>
+    bg.browser.runtime.sendMessage
+      .getCalls()
+      .filter((call: any) => call.args[1]?.method === 'cooperationStateChanged')
+      .map((call: any) => [call.args[0], call.args[1].approved]);
+
+  // WHY: CLAIM(cooperation-ownership); S5 a stale whole-options save must not erase a newer approval.
+  // catches: options page overwriting cooperation from its load-time snapshot.
+  it('keeps the stored approval on ordinary saves and changes it only with the explicit flag', async () => {
+    const bg = await harness([]);
+    const stale = prefsOf(bg);
+    (bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds = [caller];
+    const send = (payload: any) => bg.tmp.runtime.onMessage({ method: 'savePreferences', payload } as any, {} as any);
+    stale.contextMenu = !stale.contextMenu;
+    await send({ preferences: stale });
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([caller]);
+    expect((bg.tmp.storage.local.preferences as any).contextMenu).to.equal(stale.contextMenu);
+    expect(stateChanges(bg)).to.deep.equal([]);
+    await send({ preferences: { ...prefsOf(bg), cooperation: { approvedExtensionIds: [] } }, cooperationChange: true });
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
+    expect(stateChanges(bg)).to.deep.equal([[caller, false]]);
+    await send({ preferences: { ...prefsOf(bg), cooperation: { approvedExtensionIds: [caller] } }, cooperationChange: true });
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([caller]);
+    expect(stateChanges(bg)).to.deep.equal([[caller, false], [caller, true]]);
+    bg.clock.restore();
+  });
+
+  // WHY: CLAIM(cooperation-ownership); managed policy stays authoritative for an explicit cooperation change.
+  it('rejects a flagged cooperation change when managed storage locks it, and ignores it when unflagged', async () => {
+    const bg = await harness([]);
+    (bg.tmp.storage.managedStorage as any).isManaged = true;
+    (bg.tmp.storage.managedStorage as any).lockedSettings = ['cooperation.approvedExtensionIds'];
+    const send = (payload: any) => bg.tmp.runtime.onMessage({ method: 'savePreferences', payload } as any, {} as any);
+    const changed = { ...prefsOf(bg), cooperation: { approvedExtensionIds: [caller] } };
+    let error: any;
+    try {
+      await send({ preferences: changed, cooperationChange: true });
+    } catch (e) {
+      error = e;
+    }
+    expect(error, 'flagged change to a locked setting').to.be.instanceOf(Error);
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
+    await send({ preferences: changed });
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
+    bg.clock.restore();
+  });
+
+  // WHY: CLAIM(cooperation-state-sync); S2 import and reset change approvals, so the caller must be told like a save does.
+  // catches: a backup import or reset leaving the caller's cached approval stale; notifying on unrelated settings.
+  it('notifies only callers whose approval changed, on import and on reset', async () => {
+    const bg = await harness([]);
+    const imported = prefsOf(bg);
+    imported.cooperation = { approvedExtensionIds: [caller] };
+    await bg.tmp.runtime.onMessage({ method: 'importPreferences', payload: { preferences: imported, previousVersion: '0.0.1' } } as any, {} as any);
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([caller]);
+    expect(stateChanges(bg)).to.deep.equal([[caller, true]]);
+    await bg.tmp.runtime.onMessage({ method: 'importPreferences', payload: { preferences: prefsOf(bg), previousVersion: '0.0.1' } } as any, {} as any);
+    expect(stateChanges(bg)).to.deep.equal([[caller, true]]);
+    await bg.tmp.runtime.onMessage({ method: 'resetStorage' } as any, {} as any);
+    expect(stateChanges(bg)).to.deep.equal([[caller, true], [caller, false]]);
+    bg.clock.restore();
+  });
+
+  // WHY: CLAIM(cooperation-ownership); S2 nit: the consent tab may have been navigated away by the owner.
+  it('opens a new review instead of replacing a reused tab the owner navigated elsewhere', async () => {
+    const bg = await harness([]);
+    bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: true });
+    const external = bg.tmp.runtime.onMessageExternal.bind(bg.tmp.runtime) as any;
+    await external({ method: 'requestCooperation', version: 1 }, { id: caller });
+    bg.browser.tabs.get.resolves({ id: 42, url: 'https://example.org/mine' });
+    await external({ method: 'requestCooperation', version: 1 }, { id: caller });
+    expect(bg.browser.tabs.update.callCount).to.equal(0);
+    expect(bg.browser.tabs.create.callCount).to.equal(2);
+    bg.clock.restore();
   });
 });
