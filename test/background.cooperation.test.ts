@@ -65,6 +65,26 @@ describe('approved navigation cooperation', () => {
     });
   });
 
+  // WHY: CLAIM(cooperation-authorization); opening a named request must never approve it or trust body identity.
+  it('opens and reuses a review for the installed sender without granting approval', async () => {
+    const bg = await harness([]);
+    bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: true });
+    const external = bg.tmp.runtime.onMessageExternal.bind(bg.tmp.runtime) as any;
+    const ask = { method: 'requestCooperation', version: 1, name: 'Forged name', extensionId: 'attacker@test' };
+    expect(await external(ask, { id: caller })).to.deep.equal({ version: 1, approved: false });
+    expect(bg.browser.management.get.firstCall.args).to.deep.equal([caller]);
+    expect(bg.browser.tabs.create.firstCall.args[0].url).to.equal(
+      bg.browser.runtime.getURL(`options.html?cooperation=${encodeURIComponent(caller)}#advanced-misc`)
+    );
+    expect((bg.tmp.storage.local.preferences as any).cooperation.approvedExtensionIds).to.deep.equal([]);
+    await external(ask, { id: caller });
+    expect(bg.browser.tabs.create.callCount).to.equal(1);
+    bg.browser.management.get.resolves({ id: caller, name: 'ContainMarks', type: 'extension', enabled: false });
+    expect(await external(ask, { id: caller })).to.deep.equal({ version: 1, approved: false });
+    expect(bg.browser.tabs.create.callCount).to.equal(1);
+    expect(await external(ask, {})).to.deep.equal({ version: 1, approved: false });
+  });
+
   // WHY: CLAIM(cooperation-cancel); no TC recreation may race the callback, including stripped HTTP fragments.
   // catches: returning boolean precedence (allow), using webRequest.url as the complete bookmark URL, removing source first.
   it('resolves a full bookmark URL before isolation and cancels only after installing the destination', async () => {
